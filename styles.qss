@@ -195,3 +195,41 @@ QLabel#parameter_status[success="true"] {
 QMessageBox QLabel {
     color: #BC4141;
 }
+
+/* graph toolbar */
+QToolBar#graph_toolbar {
+    border: none;
+    spacing: 1px;
+}
+
+QToolBar#graph_toolbar QToolButton {
+    color: #222222;
+    font-size: 11px;
+    padding: 2px 3px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+}
+
+QToolBar#graph_toolbar QToolButton:hover {
+    background-color: #dddddd;
+}
+
+QToolBar#graph_toolbar QToolButton:checked {
+    background-color: #dde7ef;
+    border: 1px solid #376A92;
+}
+
+QToolBar#graph_toolbar QToolButton:disabled {
+    color: #999999;
+}
+
+/* Raw / Processed selector */
+QPushButton#segment_left {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+QPushButton#segment_right {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}

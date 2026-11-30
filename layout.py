@@ -2,6 +2,7 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QGridLayout,
     QGroupBox,
@@ -386,10 +387,23 @@ def create_selection_section():
     layout.addWidget(variable_label, 0, 2)
     layout.addWidget(variable_selector, 0, 3)
 
-    raw_view_button = QPushButton("Show Raw")
-    raw_view_button.setCheckable(True)
+    # Raw / Processed selector
+    raw_view_button = QPushButton("Raw")
+    raw_view_button.setObjectName("segment_left")
     raw_view_button.setToolTip("View the imported data (read only)")
-    layout.addWidget(raw_view_button, 0, 4)
+    processed_view_button = QPushButton("Processed")
+    processed_view_button.setObjectName("segment_right")
+    processed_view_button.setToolTip("View and edit the working data")
+
+    view_layout = QHBoxLayout()
+    view_layout.setSpacing(0)
+    view_group = QButtonGroup(section)
+    for button in (raw_view_button, processed_view_button):
+        button.setCheckable(True)
+        view_group.addButton(button)
+        view_layout.addWidget(button)
+    processed_view_button.setChecked(True)
+    layout.addLayout(view_layout, 0, 4)
 
     # let the dropdowns take the extra width
     layout.setColumnStretch(1, 2)
@@ -407,7 +421,10 @@ def create_selection_section():
             variable_selector,
 
         "raw_view_button":
-            raw_view_button
+            raw_view_button,
+
+        "processed_view_button":
+            processed_view_button
     }
 
 
@@ -437,15 +454,35 @@ def create_processing_section():
     v_min_input.setPlaceholderText("min")
     v_max_input.setPlaceholderText("max")
 
-    layout.addWidget(QLabel("Time min (s):"), 0,0)
-    layout.addWidget(t_min_input,0,1)
-    layout.addWidget(QLabel("Time max (s):"),0,2)
-    layout.addWidget(t_max_input, 0,3)
+    preset_selector = QComboBox()
+    preset_selector.addItems([
+        "No Filter",
+        "Full Recording",
+        "Middle 80%",
+        "Middle 50%",
+        "Observed Value Range",
+        "Use Previous Settings",
+        "Custom",
+    ])
+    preset_selector.setToolTip(
+        "Fills in the limits below. Data changes only when you press Apply Filter."
+    )
+    layout.addWidget(QLabel("Preset:"), 0, 0)
+    layout.addWidget(preset_selector, 0, 1, 1, 3, Qt.AlignmentFlag.AlignLeft)
 
-    layout.addWidget(QLabel("Value min (pix):"),1,0)
-    layout.addWidget(v_min_input,1,1)
-    layout.addWidget(QLabel("Value max (pix):"),1,2)
-    layout.addWidget(v_max_input,1,3)
+    for text, field, row, column in (
+        ("Time min (s):", t_min_input, 1, 0),
+        ("Time max (s):", t_max_input, 1, 2),
+        ("Value min (pix):", v_min_input, 2, 0),
+        ("Value max (pix):", v_max_input, 2, 2),
+    ):
+        field.setFixedWidth(120)
+        layout.addWidget(QLabel(text), row, column)
+        layout.addWidget(field, row, column + 1)
+
+    layout.setHorizontalSpacing(10)
+    # extra width goes to an empty column, so the fields stay together
+    layout.setColumnStretch(4, 1)
 
     #=====================================================
     #buttons
@@ -455,14 +492,6 @@ def create_processing_section():
         "Apply Filter"
     )
     filter_button.setObjectName("primary")
-
-    remove_points_button = QPushButton (
-        "Remove Bad Points (click graph)"
-    )
-
-    remove_points_button.setCheckable(
-        True
-    )
 
     reset_button = QPushButton (
         "Reset Data"
@@ -478,9 +507,8 @@ def create_processing_section():
     )
     button_layout = QHBoxLayout()
     button_layout.addWidget(filter_button)
-    button_layout.addWidget(remove_points_button)
     button_layout.addWidget(reset_button)
-    layout.addLayout(button_layout, 2, 0, 1, 4)
+    layout.addLayout(button_layout, 3, 0, 1, 5)
 
     # these steps are not implemented yet
     for button in (fill_gap_button, convert_button, smooth_button):
@@ -493,6 +521,8 @@ def create_processing_section():
         section,
         "preparation_group":
         preparation_group,
+        "preset_selector":
+        preset_selector,
         "t_min_input":
         t_min_input,
         "t_max_input":
@@ -503,8 +533,6 @@ def create_processing_section():
         v_max_input,
         "filter_button":
         filter_button,
-        "remove_points_button":
-        remove_points_button,
         "reset_button":
         reset_button,
         "fill_gap_button":

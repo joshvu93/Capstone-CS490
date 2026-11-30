@@ -2,11 +2,12 @@
 
 import os
 import copy
+from collections import deque
 import numpy as np 
 import processing 
-from plotting import RawDataGraph, NavigationToolbar2QT
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QGuiApplication
+from plotting import RawDataGraph, GraphToolbar
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
     QPushButton,
@@ -38,6 +39,18 @@ from layout import (
 # turns "tail_tip_y" into "Tail Tip Y" for display
 def readable_name(variable):
     return variable.replace("_", " ").title().replace("Mtp", "MTP")
+
+
+# number of data changes that can be undone
+HISTORY_LIMIT = 30
+
+
+def same_data(first, second):
+    return len(first) == len(second) and all(
+        a.keys() == b.keys()
+        and all(np.array_equal(a[name], b[name], equal_nan=True) for name in a)
+        for a, b in zip(first, second)
+    )
 
 
 # GUI
@@ -85,6 +98,10 @@ class MainWindow(QMainWindow):
         self.standardized_data = []
 
         self.original_data = []
+
+        # data editing history: (data, dataset index, variable)
+        self.undo_history = deque(maxlen=HISTORY_LIMIT)
+        self.redo_history = deque(maxlen=HISTORY_LIMIT)
 
         # ============================================
         # Main container
@@ -260,6 +277,7 @@ class MainWindow(QMainWindow):
         )
 
         self.raw_view_button = selection_section["raw_view_button"]
+        self.processed_view_button = selection_section["processed_view_button"]
 
         # ============================================
         # Raw Data Graph
@@ -267,23 +285,20 @@ class MainWindow(QMainWindow):
 
         self.raw_graph = RawDataGraph(self)
 
-        self.graph_toolbar = NavigationToolbar2QT(
+        self.graph_toolbar = GraphToolbar(
             self.raw_graph,
             self
         )
-
-        self.graph_toolbar.setIconSize(QSize(18, 18))
+        self.remove_points_button = self.graph_toolbar.tool_actions["remove"]
+        self.crop_action = self.graph_toolbar.tool_actions["crop"]
 
         self.workflow_layout.addWidget(
             self.graph_toolbar
         )
 
-        self.remove_hint = QLabel(
-            "Click a point on the graph to remove it. "
-            "Turn off zoom/pan first."
-        )
-        self.remove_hint.hide()
-        self.workflow_layout.addWidget(self.remove_hint)
+        self.mode_hint = QLabel()
+        self.mode_hint.hide()
+        self.workflow_layout.addWidget(self.mode_hint)
 
         self.workflow_layout.addWidget(
             self.raw_graph,
@@ -315,7 +330,6 @@ class MainWindow(QMainWindow):
         self.v_min_input = processing_section["v_min_input"]
         self.v_max_input = processing_section["v_max_input"]
 
-        self.remove_points_button = processing_section["remove_points_button"]
         self.reset_button = processing_section["reset_button"]
 
         self.filter_button = (
@@ -341,6 +355,19 @@ class MainWindow(QMainWindow):
                 "smooth_button"
             ]
         )
+
+
+        self.preset_selector = processing_section["preset_selector"]
+        self.previous_settings = None
+        self.limit_inputs = (
+            self.t_min_input, self.t_max_input,
+            self.v_min_input, self.v_max_input,
+        )
+
+        # activated also fires when the same preset is picked again
+        self.preset_selector.activated.connect(lambda: self.apply_preset())
+        for field in self.limit_inputs:
+            field.textEdited.connect(self.set_custom_preset)
 
 
         # ============================================
@@ -499,9 +526,12 @@ class MainWindow(QMainWindow):
             lambda: self.update_raw_graph()
         )
 
-        self.remove_points_button.toggled.connect(
-            self.remove_hint.setVisible
-        )
+        self.graph_toolbar.tool_changed.connect(self.tool_changed)
+        self.graph_toolbar.undo_action.triggered.connect(lambda: self.undo())
+        self.graph_toolbar.redo_action.triggered.connect(lambda: self.redo())
+
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        escape.activated.connect(self.cancel_selection)
 
         # any parameter edit means it has to be registered again
         for field in (
@@ -510,6 +540,15 @@ class MainWindow(QMainWindow):
             self.td_input,
         ):
             field.valueChanged.connect(self.parameters_changed)
+
+
+        # preset values depend on the dataset, variable and FPS
+        for signal in (
+            self.dataset_selector.currentIndexChanged,
+            self.variable_selector.currentIndexChanged,
+            self.fps_input.valueChanged,
+        ):
+            signal.connect(lambda: self.refresh_preset())
 
 
         # Export buttons
@@ -667,17 +706,19 @@ class MainWindow(QMainWindow):
         self.variable_selector.setEnabled(has_data)
         self.filter_button.setEnabled(can_edit)
         self.remove_points_button.setEnabled(can_edit)
+        self.crop_action.setEnabled(can_edit)
         self.reset_button.setEnabled(has_data)
         self.raw_view_button.setEnabled(has_data)
+        self.processed_view_button.setEnabled(has_data)
+        self.graph_toolbar.undo_action.setEnabled(bool(self.undo_history))
+        self.graph_toolbar.redo_action.setEnabled(bool(self.redo_history))
 
-        for field in (
-            self.t_min_input, self.t_max_input,
-            self.v_min_input, self.v_max_input,
-        ):
+        self.preset_selector.setEnabled(can_edit)
+        for field in self.limit_inputs:
             field.setEnabled(can_edit)
 
-        if not can_edit:
-            self.remove_points_button.setChecked(False)
+        if not can_edit and self.graph_toolbar.tool in ("crop", "remove"):
+            self.graph_toolbar.set_tool("inspect")
 
 
     # ============================================
@@ -740,8 +781,10 @@ class MainWindow(QMainWindow):
         self.original_data = copy.deepcopy(
             self.standardized_data
         )
+        self.undo_history.clear()
+        self.redo_history.clear()
         # Update dataset dropdown
-        self.raw_view_button.setChecked(False)
+        self.processed_view_button.setChecked(True)
         self.dataset_selector.blockSignals(True)
         self.dataset_selector.clear()
 
@@ -821,6 +864,10 @@ class MainWindow(QMainWindow):
         if not (0 <= dataset_index < len(self.standardized_data)):
             return
 
+        # a new graph gets a new view history, point edits keep it
+        if not keep_view:
+            self.graph_toolbar.update()
+
         variables = self.standardized_data[dataset_index]
 
         show_raw = self.raw_view_button.isChecked()
@@ -888,8 +935,71 @@ class MainWindow(QMainWindow):
         self.raw_graph.plot_data(
             time, values, name, dataset_name, x_label="Time (s)", keep_view=keep_view, removed_x =removed_x, removed_y =removed_y,
             title=name,
-            subtitle=f"{view} view  |  {state}"
+            subtitle=f"{view} view  |  {state}",
+            frames=frames
         )
+
+        # redrawing removes the crop selector, so put it back
+        if self.graph_toolbar.tool == "crop":
+            self.raw_graph.start_crop(self.crop_selected)
+
+
+    # ============================================
+    # Cleaning presets
+    # ============================================
+
+    def set_custom_preset(self):
+        self.preset_selector.setCurrentText("Custom")
+
+    def refresh_preset(self):
+        # Custom, No Filter and Previous Settings don't depend on the data
+        if self.preset_selector.currentText() not in (
+            "Custom", "No Filter", "Use Previous Settings"
+        ):
+            self.apply_preset()
+
+    def apply_preset(self):
+        preset = self.preset_selector.currentText()
+
+        if preset == "Custom":
+            return
+
+        texts = ["", "", "", ""]
+        index = self.dataset_selector.currentIndex()
+        variable = self.variable_selector.currentData()
+
+        if preset == "Use Previous Settings":
+            if self.previous_settings is None:
+                self.statusBar().showMessage("No previous filter settings yet.", 8000)
+                return
+            texts = self.previous_settings
+
+        elif preset != "No Filter" and 0 <= index < len(self.standardized_data):
+            variables = self.standardized_data[index]
+
+            if preset == "Observed Value Range":
+                if variable not in (None, "frame"):
+                    texts[2:] = self._range_text(variables[variable])
+            else:
+                time = np.asarray(variables["frame"], dtype=float) / self.fps_input.value()
+                # share of the recording trimmed from each end
+                trim = {"Full Recording": 0, "Middle 80%": 0.10, "Middle 50%": 0.25}[preset]
+                start, end = np.nanmin(time), np.nanmax(time)
+                margin = (end - start) * trim
+                texts[:2] = self._range_text([start + margin, end - margin])
+
+        for field, text in zip(self.limit_inputs, texts):
+            field.setText(text)
+
+    def _range_text(self, values):
+        values = np.asarray(values, dtype=float)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            return ["", ""]
+        # round outwards so the end points are not filtered out
+        low = np.floor(values.min() * 10000) / 10000
+        high = np.ceil(values.max() * 10000) / 10000
+        return [f"{low:.4f}", f"{high:.4f}"]
 
 
     # ============================================
@@ -899,8 +1009,13 @@ class MainWindow(QMainWindow):
     def filter_data(self):
         print ("Filter data clicked.")
 
+        before = copy.deepcopy(self.standardized_data)
+
         try: 
             self._filter_data_impl()
+            if not same_data(before, self.standardized_data):
+                self.previous_settings = [field.text() for field in self.limit_inputs]
+            self._record_edit(before)
         except Exception as error: 
             import traceback
             traceback.print_exc()
@@ -1056,10 +1171,6 @@ class MainWindow(QMainWindow):
         if not self.remove_points_button.isChecked():
             return
 
-        # ignore clicks used by the zoom/pan tool
-        if self.graph_toolbar.mode != "":
-            return
-
         if event.inaxes is not self.raw_graph.axes or event.button != 1:
             return
 
@@ -1071,6 +1182,7 @@ class MainWindow(QMainWindow):
         if point is None:
             return
 
+        before = copy.deepcopy(self.standardized_data)
         variables = self.standardized_data[index]
 
         variables[variable] = processing.remove_bad_point(
@@ -1080,13 +1192,160 @@ class MainWindow(QMainWindow):
 
         print(f"Removed {variable} point at index {point}.")
         self.update_raw_graph(keep_view=True)
+        self._record_edit(before)
+
+    # ============================================
+    # Graph modes and cropping
+    # ============================================
+
+    def tool_changed(self, tool):
+        hint = {
+            "crop": "Drag across the graph to choose a time range. Esc to cancel.",
+            "remove": "Click a point on the graph to remove it. Esc to stop.",
+        }.get(tool)
+        self.mode_hint.setText(hint or "")
+        self.mode_hint.setVisible(hint is not None)
+        if tool == "crop":
+            self.raw_graph.start_crop(self.crop_selected)
+
+    def cancel_selection(self):
+        # first cancel a drag, otherwise leave the current mode
+        if not self.graph_toolbar.cancel_drag():
+            self.graph_toolbar.set_tool("inspect")
+
+    def crop_selected(self, t_min, t_max):
+        if t_max <= t_min:
+            return
+        # open the dialog after matplotlib has finished the mouse release
+        span = self.raw_graph.span
+        QTimer.singleShot(0, lambda: self.confirm_crop(span, t_min, t_max))
+
+    def confirm_crop(self, span, t_min, t_max):
+        # cancelled or redrawn in the meantime
+        if span is None or span is not self.raw_graph.span:
+            return
+
+        index, variable = self._current_selection()
+        if index is None:
+            return
+
+        old_text = (self.t_min_input.text(), self.t_max_input.text())
+        self.t_min_input.setText(f"{t_min:.4f}")
+        self.t_max_input.setText(f"{t_max:.4f}")
+
+        variables = self.standardized_data[index]
+        cropped = processing.crop_variables(
+            variables,
+            self.fps_input.value(),
+            float(self.t_min_input.text()),
+            float(self.t_max_input.text())
+        )
+        kept = len(cropped["frame"])
+        total = len(variables["frame"])
+
+        confirmed = False
+        if kept == 0:
+            QMessageBox.warning(
+                self,
+                "Nothing left",
+                "No frames fall inside that time window."
+            )
+        elif kept == total:
+            self.statusBar().showMessage("Selection covers all frames, nothing to crop.", 8000)
+        else:
+            confirmed = QMessageBox.question(
+                self,
+                "Crop data",
+                f"Crop all variables in this dataset to "
+                f"{self.t_min_input.text()} - {self.t_max_input.text()} s?\n"
+                f"{kept} of {total} frames will be kept."
+            ) == QMessageBox.StandardButton.Yes
+
+        if not confirmed:
+            self.t_min_input.setText(old_text[0])
+            self.t_max_input.setText(old_text[1])
+            if self.graph_toolbar.tool == "crop":
+                self.raw_graph.start_crop(self.crop_selected)
+            return
+
+        self.set_custom_preset()
+        before = copy.deepcopy(self.standardized_data)
+        self.standardized_data[index] = cropped
+        self.graph_toolbar.set_tool("inspect")
+        self.update_raw_graph()
+        self._record_edit(before)
+
+        message = f"Cropped: {total - kept} frame(s) removed."
+        print(message)
+        self.statusBar().showMessage(message, 8000)
+
+    # ============================================
+    # Undo / redo
+    # ============================================
+
+    def _history_entry(self, data):
+        return (
+            data,
+            self.dataset_selector.currentIndex(),
+            self.variable_selector.currentData()
+        )
+
+    def _record_edit(self, before):
+        # skip actions that changed nothing
+        if same_data(before, self.standardized_data):
+            return
+        self.undo_history.append(self._history_entry(before))
+        self.redo_history.clear()
+        self.update_buttons()
+
+    def undo(self):
+        self._restore(self.undo_history, self.redo_history, "Undo")
+
+    def redo(self):
+        self._restore(self.redo_history, self.undo_history, "Redo")
+
+    def _restore(self, source, target, name):
+        if not source:
+            return
+        data, index, variable = source.pop()
+
+        # show the dataset and variable that the change was made on
+        same_graph = (
+            not self.raw_view_button.isChecked()
+            and index == self.dataset_selector.currentIndex()
+            and variable == self.variable_selector.currentData()
+        )
+        target.append((self.standardized_data, index, variable))
+
+        # keep the zoom when only point values change
+        keep_view = same_graph and np.array_equal(
+            data[index]["frame"], self.standardized_data[index]["frame"]
+        )
+        self.standardized_data = data
+
+        if not same_graph:
+            self.processed_view_button.setChecked(True)
+            self.dataset_selector.blockSignals(True)
+            self.variable_selector.blockSignals(True)
+            self.dataset_selector.setCurrentIndex(index)
+            self.variable_selector.setCurrentIndex(
+                self.variable_selector.findData(variable)
+            )
+            self.dataset_selector.blockSignals(False)
+            self.variable_selector.blockSignals(False)
+
+        self.update_raw_graph(keep_view=keep_view)
+        self.statusBar().showMessage(f"{name} done.", 4000)
+
     def reset_data (self):
         if not self.original_data:
             return
+        before = self.standardized_data
         self.standardized_data = copy.deepcopy(
             self.original_data
         )
         self.update_raw_graph()
+        self._record_edit(before)
         print(
             "Data Reset to original import"
         )
