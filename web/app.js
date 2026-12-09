@@ -535,13 +535,41 @@ $("fit_action").onclick = () => {
   updateViewButtons();
 };
 
-$("save_action").onclick = () => {
-  if (!graphData) return;
-  Plotly.downloadImage(gd, {
-    format: "png", width: gd.clientWidth, height: gd.clientHeight,
-    filename: graphData.title.replace(/\s+/g, "_"),
-  });
-};
+async function exportGraph() {
+  if (!graphData) {
+    showMessage("Display a graph before exporting.");
+    return;
+  }
+
+  const exportButton = $("export_graph_button");
+
+  if (exportButton) {
+    exportButton.disabled = true;
+    exportButton.textContent = "Exporting...";
+  }
+
+  try {
+    await Plotly.downloadImage(gd, {
+      format: "png",
+      width: gd.clientWidth,
+      height: gd.clientHeight,
+      filename: graphData.title.replace(/\s+/g, "_"),
+    });
+
+    showMessage("Graph exported successfully.", 4000);
+  } catch (error) {
+    console.error("Graph export failed:", error);
+    showMessage("The graph could not be exported.", 8000);
+  } finally {
+    if (exportButton) {
+      exportButton.disabled = false;
+      exportButton.textContent = "Export Graph";
+    }
+  }
+}
+
+$("save_action").onclick = exportGraph;
+$("export_graph_button").onclick = exportGraph;
 
 // ============================================
 // Undo / redo / reset
