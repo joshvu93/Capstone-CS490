@@ -1,0 +1,315 @@
+/* Web version of styles.qss (same light theme and colors) */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #f4f4f4;
+  color: #222222;
+  font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color-scheme: light;
+}
+
+#window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-width: 1080px;
+  min-height: 680px;
+}
+
+#main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding: 9px 9px 0;
+}
+
+/* ---------- sidebar / splitter ---------- */
+
+#sidebar {
+  width: 300px;
+  min-width: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+#splitter {
+  width: 6px;
+  cursor: col-resize;
+  flex: none;
+}
+#splitter:hover { background: #e2e2e2; }
+
+#workspace {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 4px;
+  overflow-y: auto;
+}
+
+/* ---------- sections (QGroupBox) ---------- */
+
+.group {
+  background: white;
+  border: 1px solid #cccccc;
+  border-radius: 6px;
+  margin: 8px 0 6px;
+  padding: 8px 9px 9px;
+  min-width: 0;
+}
+
+.group legend {
+  font-size: 13px;
+  font-weight: bold;
+  padding: 0 5px;
+  margin-left: 4px;
+}
+
+.group.panel { margin: 0; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.grow { flex: 1; }
+.grow1 { flex: 1; min-width: 0; }
+.grow2 { flex: 2; min-width: 0; }
+.center { display: flex; justify-content: center; margin-top: 6px; }
+
+#sidebar .row { margin-top: 4px; }
+.row-label { white-space: nowrap; }
+
+.file_status {
+  background: #f0f0f0;
+  border-radius: 4px;
+  padding: 3px 6px;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.success { color: #427653; }
+
+.grid2 {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 8px;
+  align-items: center;
+}
+
+button.link {
+  background: none;
+  border: none;
+  color: #376A92;
+  padding: 6px 0 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+button.link:hover { background: none; color: #264A66; }
+
+/* ---------- inputs ---------- */
+
+input, select {
+  color: #222222;
+  background: white;
+  padding: 3px;
+  border: 1px solid #bbbbbb;
+  border-radius: 4px;
+  font: inherit;
+  min-width: 0;
+}
+
+input:focus, select:focus {
+  outline: none;
+  border-color: #376A92;
+}
+
+input:disabled, select:disabled {
+  color: #999999;
+  border-color: #cccccc;
+  background: #fafafa;
+}
+
+/* ---------- buttons ---------- */
+
+button {
+  color: #222222;
+  background: #eeeeee;
+  padding: 4px 10px;
+  border: 1px solid #aaaaaa;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: #dddddd; }
+button:active { background: #cccccc; }
+
+button.checked {
+  background: #dde7ef;
+  border-color: #376A92;
+}
+
+button:disabled {
+  color: #999999;
+  border-color: #cccccc;
+  background: #eeeeee;
+  cursor: default;
+}
+
+button.primary {
+  color: white;
+  background: #376A92;
+  border-color: #376A92;
+}
+button.primary:hover { background: #2F5B7E; }
+button.primary:active { background: #264A66; }
+button.primary:disabled {
+  color: #999999;
+  background: #e4e4e4;
+  border-color: #cccccc;
+}
+
+.segment { display: flex; }
+.segment_left { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.segment_right { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+
+/* ---------- graph toolbar ---------- */
+
+#graph_toolbar {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+}
+
+#graph_toolbar .tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 11px;
+  padding: 2px 5px;
+  min-width: 46px;
+}
+#graph_toolbar .tool:hover:not(:disabled) { background: #dddddd; }
+#graph_toolbar .tool.checked {
+  background: #dde7ef;
+  border-color: #376A92;
+}
+#graph_toolbar .tool:disabled { color: #999999; background: transparent; }
+#graph_toolbar .icon { font-size: 17px; line-height: 20px; font-weight: bold; }
+#graph_toolbar .sep { width: 1px; background: #cccccc; margin: 4px 5px; }
+
+#mode_hint { padding: 0 2px; }
+
+/* ---------- graph ---------- */
+
+#graph_wrap {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  background: white;
+}
+#graph { position: absolute; inset: 0; }
+#graph_message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  background: white;
+}
+#graph.crop-mode, #graph.crop-mode .nsewdrag { cursor: col-resize !important; }
+#graph.remove-mode .nsewdrag { cursor: crosshair !important; }
+
+/* ---------- data cleaning ---------- */
+
+.clean-grid {
+  display: grid;
+  grid-template-columns: auto 120px auto 120px;
+  justify-content: start;
+  gap: 6px 10px;
+  align-items: center;
+  margin-top: 6px;
+}
+.preset-row { gap: 10px; }
+.buttons { margin-top: 8px; }
+
+#toggles button { flex: 1; text-align: left; }
+#results_label { white-space: pre-line; }
+
+/* ---------- status bar ---------- */
+
+#statusbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 3px 10px;
+  min-height: 24px;
+  border-top: 1px solid #dddddd;
+  background: #f4f4f4;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* ---------- dialog (QMessageBox) ---------- */
+
+#dialog {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+#dialog[hidden] { display: none; }
+
+.dialog-box {
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+  padding: 16px 18px 14px;
+  min-width: 320px;
+  max-width: 460px;
+}
+#dialog_title { font-weight: bold; margin-bottom: 8px; }
+#dialog_text { white-space: pre-line; margin-bottom: 14px; }
+#dialog.warning #dialog_text { color: #BC4141; }
+.dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---------- loading ---------- */
+
+#loading {
+  position: fixed;
+  inset: 0;
+  background: #f4f4f4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+#loading[hidden] { display: none; }
+.loading-box { text-align: center; max-width: 380px; }
+#loading-text { font-size: 15px; margin-top: 14px; }
+.loading-sub { color: #777777; margin-top: 6px; }
+.spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto;
+  border: 3px solid #dde7ef;
+  border-top-color: #376A92;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+[hidden] { display: none !important; }
