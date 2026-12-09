@@ -131,7 +131,7 @@
       <div id="toggles" class="row">
         <button class="panel-toggle" data-panel="preparation_panel">▸ 4. Preparation (not ready)</button>
         <button class="panel-toggle" data-panel="kinematics_panel">▸ 5. Kinematics (test only)</button>
-        <button class="panel-toggle" data-panel="export_panel">▸ 6. Export (not ready)</button>
+        <button class="panel-toggle" data-panel="export_panel">▸ 6. Export</button>
       </div>
 
       <div id="preparation_panel" class="group panel row" hidden>
@@ -144,6 +144,7 @@
         <div id="results_label" class="grow">Uses fixed test values, not your data.</div>
       </div>
       <div id="export_panel" class="group panel row" hidden>
+        <button id="export_graph_button" class="grow">Export Graph</button>
         <button disabled title="Not yet available" class="grow">Export Processed CSV</button>
         <button disabled title="Not yet available" class="grow">Export Kinematic Results</button>
       </div>
@@ -169,5 +170,6 @@
 </div>
 
 <script src="web/app.js"></script>
+<script src="web/export.js"></script>
 </body>
 </html>
