@@ -609,6 +609,11 @@ def create_export_section():
     )
 
 
+    export_graph_button = QPushButton(
+        "Export Graph"
+    )
+
+
     export_data_button = QPushButton(
         "Export Processed CSV"
     )
@@ -620,15 +625,21 @@ def create_export_section():
 
 
     layout.addWidget(
-        export_data_button,
+        export_graph_button,
         0,
         0
     )
 
     layout.addWidget(
-        export_results_button,
+        export_data_button,
         0,
         1
+    )
+
+    layout.addWidget(
+        export_results_button,
+        0,
+        2
     )
 
 
@@ -640,6 +651,9 @@ def create_export_section():
     return {
         "section":
             section,
+
+        "export_graph_button":
+            export_graph_button,
 
         "export_data_button":
             export_data_button,

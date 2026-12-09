@@ -413,6 +413,13 @@ class MainWindow(QMainWindow):
         )
 
 
+        self.export_graph_button = (
+            export_section[
+                "export_graph_button"
+            ]
+        )
+
+
         self.export_data_button = (
             export_section[
                 "export_data_button"
@@ -445,7 +452,7 @@ class MainWindow(QMainWindow):
         for title, panel in (
             ("4. Preparation (not ready)", processing_section["preparation_group"]),
             ("5. Kinematics (test only)", kinematics_section["section"]),
-            ("6. Export (not ready)", export_section["section"]),
+            ("6. Export", export_section["section"]),
         ):
             button = QPushButton("\u25b8 " + title)
             button.setCheckable(True)
@@ -552,6 +559,10 @@ class MainWindow(QMainWindow):
 
 
         # Export buttons
+
+        self.export_graph_button.clicked.connect(
+            self.export_graph
+        )
 
         self.export_data_button.clicked.connect(
             self.export_processed_data
@@ -710,6 +721,9 @@ class MainWindow(QMainWindow):
         self.reset_button.setEnabled(has_data)
         self.raw_view_button.setEnabled(has_data)
         self.processed_view_button.setEnabled(has_data)
+        self.export_graph_button.setEnabled(
+            has_data and variable not in (None, "frame")
+        )
         self.graph_toolbar.undo_action.setEnabled(bool(self.undo_history))
         self.graph_toolbar.redo_action.setEnabled(bool(self.redo_history))
 
@@ -1447,8 +1461,47 @@ class MainWindow(QMainWindow):
 
 
     # ============================================
-    # Export placeholders
+    # Export
     # ============================================
+
+    def export_graph(self):
+
+        file_path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Graph",
+            "micelab_graph.png",
+            "PNG Image (*.png);;PDF Document (*.pdf);;SVG Image (*.svg)"
+        )
+
+        if not file_path:
+            return
+
+        extensions = {
+            "PNG Image (*.png)": ".png",
+            "PDF Document (*.pdf)": ".pdf",
+            "SVG Image (*.svg)": ".svg",
+        }
+        if not os.path.splitext(file_path)[1]:
+            file_path += extensions.get(selected_filter, ".png")
+
+        try:
+            self.raw_graph.figure.savefig(
+                file_path,
+                dpi=300,
+                bbox_inches="tight"
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(
+                self,
+                "Export Failed",
+                f"The graph could not be exported:\n{error}"
+            )
+            return
+
+        self.statusBar().showMessage(
+            f"Graph exported to {file_path}",
+            5000
+        )
 
     def export_processed_data(self):
 
