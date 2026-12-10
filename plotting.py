@@ -1,4 +1,3 @@
-
 import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
@@ -59,7 +58,8 @@ class RawDataGraph(FigureCanvasQTAgg):
             removed_y=None,
             title=None,
             subtitle=None,
-            frames=None
+            frames=None,
+            units="pixels"
             ):
         x = np.asarray(x_values, dtype=float)
         y = np.asarray(values, dtype=float)
@@ -82,6 +82,7 @@ class RawDataGraph(FigureCanvasQTAgg):
         self.current_y = y
         self.current_frames = x if frames is None else np.asarray(frames)
         self.current_name = variable
+        self.current_units = units  # Keep hover units aligned with the Y axis.
         self.background = None
 
         self.axes.clear()
@@ -106,7 +107,7 @@ class RawDataGraph(FigureCanvasQTAgg):
             )
         self.axes.grid(True, color="#dddddd", linewidth=0.8)
         self.axes.set_xlabel(x_label)
-        self.axes.set_ylabel(f"{variable} (pixels)")
+        self.axes.set_ylabel(f"{variable} ({units})")
         # remembered for Fit Graph
         self.full_limits = (self.axes.get_xlim(), self.axes.get_ylim())
         self._create_hover_artists()
@@ -175,7 +176,7 @@ class RawDataGraph(FigureCanvasQTAgg):
         label.xy = (x, y)
         label.set_text(
             f"Time: {x:.3f} s\n"
-            f"{self.current_name}: {y:.2f} pixels\n"
+            f"{self.current_name}: {y:.4g} {self.current_units}\n"
             f"Frame: {int(self.current_frames[index])}"
         )
 

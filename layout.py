@@ -302,9 +302,9 @@ def create_parameter_section():
         (fps_label, fps_input, "Camera frame rate (frames per second)"),
         (latcal_label, latcal_input, "Lateral (side view) calibration, meters per pixel"),
         (dorscal_label, dorscal_input, "Dorsal (top view) calibration, meters per pixel"),
-        (poly1_label, poly1_input, "Polynomial order 1, for detrending (not yet available)"),
-        (poly2_label, poly2_input, "Polynomial order 2, for detrending (not yet available)"),
-        (poly3_label, poly3_input, "Polynomial order 3, for detrending (not yet available)"),
+        (poly1_label, poly1_input, "Polynomial order for detrending (option 1)"),
+        (poly2_label, poly2_input, "Polynomial order for detrending (option 2)"),
+        (poly3_label, poly3_input, "Polynomial order for detrending (option 3)"),
         (td_label, td_input, "Mouse tail diameter in meters"),
     ):
         label.setToolTip(text)
@@ -510,10 +510,11 @@ def create_processing_section():
     button_layout.addWidget(reset_button)
     layout.addLayout(button_layout, 3, 0, 1, 5)
 
-    # these steps are not implemented yet
+    # Select which registered polynomial order to use for this coordinate.
+    poly_selector = QComboBox()
+    poly_selector.addItems(["Poly 1", "Poly 2", "Poly 3"])
+    preparation_layout.addWidget(poly_selector)
     for button in (fill_gap_button, convert_button, smooth_button):
-        button.setEnabled(False)
-        button.setToolTip("Not yet available")
         preparation_layout.addWidget(button)
 
     return {
@@ -521,6 +522,7 @@ def create_processing_section():
         section,
         "preparation_group":
         preparation_group,
+        "poly_selector": poly_selector,
         "preset_selector":
         preset_selector,
         "t_min_input":
@@ -559,14 +561,11 @@ def create_kinematics_section():
     )
 
 
-    calculate_button = QPushButton(
-        "Run Kinematics Test"
-    )
+    calculate_button = QPushButton("Calculate Kinematics")
 
 
-    results_label = QLabel(
-        "Uses fixed test values, not your data."
-    )
+    results_label = QLabel("Import data, then calculate kinematics.")
+    results_label.setWordWrap(True)
 
 
 
@@ -642,10 +641,6 @@ def create_export_section():
         2
     )
 
-
-    for button in (export_data_button, export_results_button):
-        button.setEnabled(False)
-        button.setToolTip("Not yet available")
 
 
     return {

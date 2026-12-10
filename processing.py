@@ -1,7 +1,8 @@
 # Imports
 
 import numpy as np
-import pandas as pd 
+import pandas as pd
+from scipy.interpolate import PchipInterpolator, UnivariateSpline
 
 # ================================================
 # Select good data region
@@ -147,16 +148,21 @@ def remove_bad_point(
 # Fill gaps
 # ================================================
 
-def fill_gaps(
-    values
-):
+def fill_gaps(values, time=None):
+    """Fill only interior NaN gaps; do not extrapolate untracked endpoints."""
+    values = np.asarray(values, dtype=float).copy()
+    x = np.arange(len(values)) if time is None else np.asarray(time, dtype=float)
+    valid = np.isfinite(values) & np.isfinite(x)
+    missing = ~np.isfinite(values) & np.isfinite(x)
+    if valid.sum() < 2 or not missing.any():
+        return values
 
-
-    # TODO:
-    #
-    # Implement professor's
-    # spline interpolation.
-
+    # Cubic interpolation where possible; linear for just two known points.
+    inside = missing & (x >= x[valid].min()) & (x <= x[valid].max())
+    if valid.sum() == 2:
+        values[inside] = np.interp(x[inside], x[valid], values[valid])
+    else:
+        values[inside] = PchipInterpolator(x[valid], values[valid])(x[inside])
     return values
 
 
@@ -198,19 +204,27 @@ def convert_units_inverted(
 # Detrend
 # ================================================
 
-def detrend_signal(
-    time,
-    values,
-    polynomial_order
-):
+def detrend_signal(time, values, polynomial_order):
+    """Remove a polynomial trend, keeping missing points as NaN."""
+    time = np.asarray(time, dtype=float)
+    values = np.asarray(values, dtype=float)
+    good = np.isfinite(time) & np.isfinite(values)
+    if good.sum() < 2:
+        return values.copy()
 
-
-    # TODO:
-    #
-    # Implement professor's
-    # polynomial detrending.
-
-    return values
+    # Center and scale time to make polynomial fitting numerically stable.
+    x = time - time[good].mean()
+    scale = np.max(np.abs(x[good]))
+    if scale == 0:
+        return values.copy()
+    x /= scale
+    degree = min(int(polynomial_order), int(good.sum()) - 1)
+    trend = np.polynomial.polynomial.polyval(
+        x, np.polynomial.polynomial.polyfit(x[good], values[good], degree)
+    )
+    result = values - trend
+    result[~good] = np.nan
+    return result
 
 
 # ================================================
@@ -235,15 +249,16 @@ def mean_center(
 # Smooth
 # ================================================
 
-def smooth_signal(
-    time,
-    values
-):
+def smooth_signal(time, values):
+    """Smooth with a cubic spline while leaving missing samples untouched."""
+    time = np.asarray(time, dtype=float)
+    values = np.asarray(values, dtype=float)
+    valid = np.isfinite(time) & np.isfinite(values)
+    if valid.sum() < 4:
+        return values.copy()
 
-
-    # TODO:
-    #
-    # Implement professor's
-    # smoothing spline.
-
-    return values
+    # Small smoothing penalty retains the underlying motion and its peaks.
+    s = len(values[valid]) * float(np.var(values[valid])) * 0.01
+    result = values.copy()
+    result[valid] = UnivariateSpline(time[valid], values[valid], s=s)(time[valid])
+    return result

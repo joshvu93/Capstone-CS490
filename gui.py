@@ -6,6 +6,15 @@ from collections import deque
 import numpy as np 
 import processing 
 from plotting import RawDataGraph, GraphToolbar
+# Imports
+
+import os
+import copy
+from collections import deque
+import numpy as np
+import pandas as pd
+import processing 
+from plotting import RawDataGraph, GraphToolbar
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -98,6 +107,12 @@ class MainWindow(QMainWindow):
         self.standardized_data = []
 
         self.original_data = []
+
+        # Preparation is non-destructive: cleaning data stays in pixels.
+        # Each coordinate can advance independently through the three stages.
+        self.prepared_data = []
+        self.preparation_steps = []
+        self.kinematics_results = {}
 
         # data editing history: (data, dataset index, variable)
         self.undo_history = deque(maxlen=HISTORY_LIMIT)
@@ -358,6 +373,7 @@ class MainWindow(QMainWindow):
 
 
         self.preset_selector = processing_section["preset_selector"]
+        self.poly_selector = processing_section["poly_selector"]
         self.previous_settings = None
         self.limit_inputs = (
             self.t_min_input, self.t_max_input,
@@ -450,8 +466,8 @@ class MainWindow(QMainWindow):
         self.panels = []
 
         for title, panel in (
-            ("4. Preparation (not ready)", processing_section["preparation_group"]),
-            ("5. Kinematics (test only)", kinematics_section["section"]),
+            ("4. Preparation", processing_section["preparation_group"]),
+            ("5. Kinematics", kinematics_section["section"]),
             ("6. Export", export_section["section"]),
         ):
             button = QPushButton("\u25b8 " + title)
@@ -649,13 +665,16 @@ class MainWindow(QMainWindow):
 
         self.parameter_status.setText("\u2713 Parameters registered")
         self.set_success(self.parameter_status, True)
+        self.update_buttons()
         self.update_status()
 
 
     def parameters_changed(self):
         self.parameter_status.setText("Parameters not registered")
         self.set_success(self.parameter_status, False)
-        self.update_status()
+        # Calibrations/FPS affect every prepared trace and kinematic result.
+        self._clear_analysis()
+        self.update_raw_graph()
 
 
     def set_success(self, label, success):
@@ -676,8 +695,8 @@ class MainWindow(QMainWindow):
 
 
     def update_status(self):
-        # processed if any array differs from the import
-        processed = any(
+        # A prepared coordinate also counts as processed data.
+        processed = any(bool(v) for v in self.prepared_data) or any(
             not np.array_equal(original[name], values, equal_nan=True)
             for original, current in zip(self.original_data, self.standardized_data)
             for name, values in current.items()
@@ -726,6 +745,17 @@ class MainWindow(QMainWindow):
         )
         self.graph_toolbar.undo_action.setEnabled(bool(self.undo_history))
         self.graph_toolbar.redo_action.setEnabled(bool(self.redo_history))
+
+        index = self.dataset_selector.currentIndex()
+        step = (self.preparation_steps[index].get(variable, 0)
+                if 0 <= index < len(self.preparation_steps) else 0)
+        registered = self.parameter_status.text().startswith("\u2713")
+        self.fill_gap_button.setEnabled(can_edit and step == 0)
+        self.convert_button.setEnabled(can_edit and registered and step == 1)
+        self.smooth_button.setEnabled(can_edit and step == 2)
+        self.calculate_button.setEnabled(has_data and registered)
+        self.export_data_button.setEnabled(has_data)
+        self.export_results_button.setEnabled(bool(self.kinematics_results))
 
         self.preset_selector.setEnabled(can_edit)
         for field in self.limit_inputs:
@@ -792,9 +822,11 @@ class MainWindow(QMainWindow):
             extract_variables(dataset)
             for dataset in self.data
         ]
-        self.original_data = copy.deepcopy(
-            self.standardized_data
-        )
+        self.original_data = copy.deepcopy(self.standardized_data)
+        self.prepared_data = [{} for _ in self.standardized_data]
+        self.preparation_steps = [{} for _ in self.standardized_data]
+        self.kinematics_results = {}
+        self.results_label.setText("Import data, then calculate kinematics.")
         self.undo_history.clear()
         self.redo_history.clear()
         # Update dataset dropdown
@@ -885,7 +917,8 @@ class MainWindow(QMainWindow):
         variables = self.standardized_data[dataset_index]
 
         show_raw = self.raw_view_button.isChecked()
-
+        prepared = (not show_raw and dataset_index < len(self.prepared_data)
+                    and variable in self.prepared_data[dataset_index])
         if show_raw:
             variables = self.original_data[dataset_index]
 
@@ -896,7 +929,8 @@ class MainWindow(QMainWindow):
             return
 
         frames = variables.get("frame")
-        values = variables.get(variable)
+        values = (self.prepared_data[dataset_index][variable]
+                  if prepared else variables.get(variable))
 
         if frames is None or values is None:
             self.raw_graph.show_message(
@@ -914,7 +948,7 @@ class MainWindow(QMainWindow):
 
         removed_x = removed_y = None 
 
-        if not show_raw and dataset_index < len(self.original_data):
+        if not show_raw and not prepared and dataset_index < len(self.original_data):
             original = self.original_data[dataset_index]
             if original.get(variable) is not None:
                 keep = np.isin(
@@ -934,6 +968,9 @@ class MainWindow(QMainWindow):
                     removed_y = orig_values[removed]
         if show_raw:
             state = "Raw data, as imported"
+        elif prepared:
+            state = ("Prepared data (stage "
+                     f"{self.preparation_steps[dataset_index][variable]}/3)")
         elif np.array_equal(
             self.original_data[dataset_index][variable], values, equal_nan=True
         ):
@@ -950,7 +987,9 @@ class MainWindow(QMainWindow):
             time, values, name, dataset_name, x_label="Time (s)", keep_view=keep_view, removed_x =removed_x, removed_y =removed_y,
             title=name,
             subtitle=f"{view} view  |  {state}",
-            frames=frames
+            frames=frames,
+            units=("meters" if prepared and
+                   self.preparation_steps[dataset_index][variable] >= 2 else "pixels")
         )
 
         # redrawing removes the crop selector, so put it back
@@ -1305,12 +1344,14 @@ class MainWindow(QMainWindow):
         )
 
     def _record_edit(self, before):
-        # skip actions that changed nothing
+        # Skip actions that changed nothing. Any real edit invalidates prior
+        # preparation/kinematics so exports cannot use outdated coordinates.
         if same_data(before, self.standardized_data):
             return
         self.undo_history.append(self._history_entry(before))
         self.redo_history.clear()
-        self.update_buttons()
+        self._clear_analysis()
+        self.update_raw_graph(keep_view=True)
 
     def undo(self):
         self._restore(self.undo_history, self.redo_history, "Undo")
@@ -1336,6 +1377,7 @@ class MainWindow(QMainWindow):
             data[index]["frame"], self.standardized_data[index]["frame"]
         )
         self.standardized_data = data
+        self._clear_analysis()
 
         if not same_graph:
             self.processed_view_button.setChecked(True)
@@ -1364,100 +1406,123 @@ class MainWindow(QMainWindow):
             "Data Reset to original import"
         )
         self.statusBar().showMessage("Data reset to original import.", 8000)
+    def _clear_analysis(self):
+        # The cleaned data is the source of truth; derived traces can be rebuilt.
+        self.prepared_data = [{} for _ in self.standardized_data]
+        self.preparation_steps = [{} for _ in self.standardized_data]
+        self.kinematics_results = {}
+        self.results_label.setText("Calculate kinematics to see results.")
+
+    def _preparation_selection(self, required_step):
+        index, variable = self._current_selection()
+        if index is None:
+            return None, None
+        if self.raw_view_button.isChecked():
+            QMessageBox.information(self, "Raw view", "Switch to Processed view first.")
+            return None, None
+        if self.preparation_steps[index].get(variable, 0) != required_step:
+            QMessageBox.information(self, "Preparation order",
+                                    "Run Fill Gaps, Convert and Detrend, then Standardize and Smooth in order.")
+            return None, None
+        return index, variable
+
+    def _save_preparation(self, index, variable, values, step, message):
+        self.prepared_data[index][variable] = values
+        self.preparation_steps[index][variable] = step
+        self.update_raw_graph()
+        self.statusBar().showMessage(message, 8000)
+
     def fill_gaps(self):
-        print ("button pressed")
+        index, variable = self._preparation_selection(0)
+        if index is None:
+            return
+        dataset = self.standardized_data[index]
+        time = np.asarray(dataset["frame"], dtype=float) / self.fps_input.value()
+        values = processing.fill_gaps(dataset[variable], time)
+        if np.isfinite(values).sum() < 2:
+            QMessageBox.warning(self, "Insufficient data", "Need at least two valid points to fill gaps.")
+            return
+        self._save_preparation(index, variable, values, 1,
+                               f"Filled interior gaps in {readable_name(variable)}.")
+
     def convert_detrend(self):
-        print ("button pressed")
+        index, variable = self._preparation_selection(1)
+        if index is None:
+            return
+        if not self.parameter_status.text().startswith("\u2713"):
+            QMessageBox.warning(self, "Calibration", "Register parameters first.")
+            return
+
+        # The camera determines the meter-per-pixel factor.
+        is_dorsal = self.file_paths[index] == self.view_files.get("dorsal")
+        calibration = self.dorscal if is_dorsal else self.latcal
+        if calibration <= 0:
+            QMessageBox.warning(self, "Calibration", "Calibration must be greater than zero.")
+            return
+        orders = (self.poly1, self.poly2, self.poly3)
+        order = orders[self.poly_selector.currentIndex()]
+        dataset = self.standardized_data[index]
+        time = np.asarray(dataset["frame"], dtype=float) / self.fps
+        values = processing.convert_units(self.prepared_data[index][variable], calibration)
+        if variable.endswith("_y"):
+            # Image Y increases downward; physical Y is positive upward.
+            values = -values
+        values = processing.detrend_signal(time, values, order)
+        self._save_preparation(index, variable, values, 2,
+                               f"Converted to meters and detrended (order {order}).")
+
     def standardize_smooth(self):
-        print ("button pressed")
-
-
+        index, variable = self._preparation_selection(2)
+        if index is None:
+            return
+        dataset = self.standardized_data[index]
+        time = np.asarray(dataset["frame"], dtype=float) / self.fps_input.value()
+        values = self.prepared_data[index][variable]
+        values = processing.smooth_signal(time, processing.mean_center(values))
+        self._save_preparation(index, variable, values, 3,
+                               f"Mean-centered and smoothed {readable_name(variable)}.")
 
     # ============================================
     # Calculate Kinematics
     # ============================================
 
     def calculate_kinematics(self):
+        if not self.parameter_status.text().startswith("\u2713"):
+            QMessageBox.warning(self, "Calibration", "Register parameters first.")
+            return
+        results = {}
+        for index, dataset in enumerate(self.standardized_data):
+            path = self.file_paths[index]
+            view = "dorsal" if path == self.view_files.get("dorsal") else "lateral"
+            calibration = self.dorscal if view == "dorsal" else self.latcal
+            if calibration <= 0:
+                QMessageBox.warning(self, "Calibration", "Calibration must be greater than zero.")
+                return
+            # Use cleaned absolute positions for velocity; detrending would
+            # incorrectly erase forward motion. Missing gaps are filled in
+            # the analysis function without altering the raw/cleaned data.
+            measurements = kinematics.analyze_tracking(dataset, self.fps,
+                                                       calibration, view)
+            if measurements:
+                results[os.path.basename(path)] = measurements
 
-
-        print(
-            "\nKINEMATIC RESULTS"
-        )
-
-        print(
-            "------------------"
-        )
-
-
-        # Test time calculation
-
-        test_time = (
-            kinematics.calculate_time(
-                250,
-                250
+        self.kinematics_results = results
+        if not results:
+            QMessageBox.warning(self, "No results",
+                                "Insufficient valid tracking points to calculate kinematics.")
+            self.results_label.setText("No usable kinematic measurements.")
+        else:
+            count = sum(len(values) for values in results.values())
+            self.results_label.setText(
+                f"{count} measurements calculated from {len(results)} dataset(s)."
             )
-        )
-
-        print(
-            f"Time test: {test_time}"
-        )
-
-
-        # Test virtual mass calculation
-
-        test_mass = (
-            kinematics.calculate_virtual_mass(
-                0.00225
-            )
-        )
-
-        print(
-            f"Virtual mass test: {test_mass}"
-        )
-
-
-        # Show temporary results in GUI
-
-        self.results_label.setText(
-            "Kinematic functions connected.\n"
-            f"Time test: {test_time:.2f} s\n"
-            f"Virtual mass test: {test_mass:.4g}"
-        )
-
-
-        # ========================================
-        # Future kinematic pipeline
-        # ========================================
-
-        # fps = float(self.fps)
-        # latcal = float(self.latcal)
-        # dorscal = float(self.dorscal)
-        # td = float(self.td)
-        #
-        #
-        # variables = self.standardized_data[
-        #     self.dataset_selector.currentIndex()
-        # ]
-        #
-        #
-        # time = kinematics.calculate_time(
-        #     variables["frame"],
-        #     fps
-        # )
-        #
-        #
-        # TODO:
-        #
-        # processed_snout_x
-        # processed_tail_tip_x
-        # processed_tail_tip_y
-        # processed_tail_base_y
-        # processed_mtp_x
-        # processed_mtp_y
-        # processed_ankle_x
-        # processed_ankle_y
-        #
-        # will come from processing.py later.
+            self.results_label.setToolTip("\n".join(
+                f"{name} / {key}: {value:.5g} {unit}"
+                for name, values in results.items()
+                for key, (value, unit) in values.items()
+            ))
+            self.statusBar().showMessage("Kinematic results ready for export.", 8000)
+        self.update_buttons()
 
 
     # ============================================
@@ -1504,13 +1569,58 @@ class MainWindow(QMainWindow):
         )
 
     def export_processed_data(self):
+        index = self.dataset_selector.currentIndex()
+        if not (0 <= index < len(self.standardized_data)):
+            return
+        suggested = os.path.splitext(os.path.basename(self.file_paths[index]))[0] + "_processed.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Processed CSV",
+                                              suggested, "CSV Files (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
 
-        print(
-            "Export Processed Data clicked."
-        )
+        dataset = self.standardized_data[index]
+        output = {"frame": dataset["frame"],
+                  "time_s": np.asarray(dataset["frame"], dtype=float) / self.fps_input.value()}
+        for name, values in dataset.items():
+            if name == "frame" or values is None:
+                continue
+            stage = self.preparation_steps[index].get(name, 0)
+            if stage == 0:
+                suffix = "_px"
+            elif stage == 1:
+                suffix = "_px_gaps_filled"
+            elif stage == 2:
+                suffix = "_m_detrended"
+            else:
+                suffix = "_m_smoothed"
+            output[name + suffix] = self.prepared_data[index].get(name, values)
+        try:
+            pd.DataFrame(output).to_csv(path, index=False)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Export Failed", str(error))
+            return
+        self.statusBar().showMessage(f"Processed CSV exported: {path}", 8000)
 
     def export_results(self):
-
-        print(
-            "Export Results clicked."
-        )
+        if not self.kinematics_results:
+            QMessageBox.information(self, "No results", "Calculate kinematics first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export Kinematic Results",
+                                              "micelab_kinematics.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        rows = [
+            {"dataset": dataset, "measurement": metric, "value": value, "unit": unit}
+            for dataset, metrics in self.kinematics_results.items()
+            for metric, (value, unit) in metrics.items()
+        ]
+        try:
+            pd.DataFrame(rows).to_csv(path, index=False)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Export Failed", str(error))
+            return
+        self.statusBar().showMessage(f"Kinematic results exported: {path}", 8000)
