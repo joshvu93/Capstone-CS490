@@ -6,6 +6,7 @@
 
 const $ = (id) => document.getElementById(id);
 const PY_FILES = ["data.py", "processing.py", "kinematics.py", "web/app.py"];
+const PY_PACKAGES = ["numpy", "pandas", "scipy"];
 const SAMPLE_FILES = {
   dorsal: "mumu7091/mumu7091_dorSwim1.1_2025Aug14.csv",
   lateral: "mumu7091/mumu7091_latSwim1.1_2025Aug14.csv",
@@ -40,35 +41,53 @@ function py(method, ...args) {
 async function boot() {
   const setText = (text) => { $("loading-text").textContent = text; };
   try {
-    setText("Loading Python runtime…");
-    const pyodide = await loadPyodide();
-    setText("Loading numpy and pandas…");
-    await pyodide.loadPackage(["numpy", "pandas"]);
-    setText("Loading MiceLab modules…");
-    pyodide.FS.mkdirTree("/app");
-    for (const file of PY_FILES) {
-      const response = await fetch(file, { cache: "no-cache" });
-      if (!response.ok) throw new Error(`Could not load ${file} (${response.status})`);
-      pyodide.FS.writeFile("/app/" + file.split("/").pop(), await response.text());
+    if (typeof Plotly === "undefined" || typeof loadPyodide === "undefined") {
+      throw new Error("A required library could not be downloaded.");
     }
+    const pyodide = await loadPyodide();
+    setText("Loading NumPy, pandas and SciPy…");
+    const [sources] = await Promise.all([
+      Promise.all(PY_FILES.map(fetchText)),
+      pyodide.loadPackage(PY_PACKAGES),
+    ]);
+    setText("Starting MiceLab…");
+    pyodide.FS.mkdirTree("/app");
+    PY_FILES.forEach((file, i) => {
+      pyodide.FS.writeFile("/app/" + file.split("/").pop(), sources[i]);
+    });
     pyodide.runPython("import sys; sys.path.insert(0, '/app')");
     pyCall = pyodide.runPython("import app; app.call");
-    $("loading").hidden = true;
     refreshUI();
+    $("loading").hidden = true;
   } catch (error) {
+    // the full error is for developers, the page shows what to do
     console.error(error);
-    document.querySelector(".spinner").style.display = "none";
-    setText("Could not start MiceLab: " + error.message);
+    $("loading").classList.add("failed");
+    setText("MiceLab could not start. Check your internet connection and try again.");
   }
 }
+
+async function fetchText(path) {
+  const response = await fetch(path, { cache: "no-cache" });
+  if (!response.ok) throw new Error(`Could not load ${path} (${response.status})`);
+  return response.text();
+}
+
+$("retry_button").onclick = () => location.reload();
 
 // ============================================
 // Helpers
 // ============================================
 
-const fps = () => Math.max(1, parseFloat($("fps_input").value) || 250);
+// an invalid frame rate must not reach the time axis
+let lastFps = 250;
+const fps = () => {
+  if (!parameterProblem($("fps_input"))) lastFps = Number($("fps_input").value);
+  return lastFps;
+};
 const datasetIndex = () => $("dataset_selector").selectedIndex;
 const currentVariable = () => $("variable_selector").value || null;
+const isRegistered = () => $("parameter_status").classList.contains("success");
 const showRaw = () => $("raw_view_button").classList.contains("checked");
 
 function showMessage(text, ms = 8000) {
@@ -103,7 +122,7 @@ $("dialog_no").onclick = () => closeDialog(false);
 // ============================================
 
 function refreshUI() {
-  const status = py("status");
+  const status = py("status", datasetIndex(), currentVariable());
   const hasData = status.datasets > 0;
   const variable = currentVariable();
   const canEdit = hasData && variable && variable !== "frame" && !showRaw();
@@ -123,7 +142,17 @@ function refreshUI() {
 
   if (!canEdit && (tool === "crop" || tool === "remove")) setTool("inspect");
 
-  const registered = $("parameter_status").textContent.startsWith("✓");
+  const registered = isRegistered();
+  $("fill_gap_button").disabled = !canEdit || status.step !== 0;
+  $("convert_button").disabled = !canEdit || !registered || status.step !== 1;
+  $("smooth_button").disabled = !canEdit || status.step !== 2;
+  $("poly_selector").disabled = !canEdit;
+  $("calculate_button").disabled = !hasData || !registered;
+  $("export_graph_button").disabled = !hasData;
+  $("export_data_button").disabled = !hasData;
+  $("export_results_button").disabled = !status.results;
+  if (!status.results) clearResults();
+
   $("status_summary").textContent =
     `Datasets: ${status.datasets}  |  ` +
     `Calibration: ${registered ? "registered" : "not registered"}  |  ` +
@@ -152,9 +181,7 @@ $("file_input").onchange = async () => {
 $("sample_button").onclick = async () => {
   try {
     for (const [view, path] of Object.entries(SAMPLE_FILES)) {
-      const response = await fetch(path);
-      if (!response.ok) throw new Error(`${path} (${response.status})`);
-      loadView(view, path.split("/").pop(), await response.text());
+      loadView(view, path.split("/").pop(), await fetchText(path));
     }
   } catch (error) {
     dialog("warning", "Sample data", "Could not load sample data: " + error.message);
@@ -164,7 +191,7 @@ $("sample_button").onclick = async () => {
 function loadView(view, name, text) {
   const result = py("load", view, name, text);
   if (result.error) {
-    dialog("warning", "Import error", result.error);
+    dialog("warning", "Import Failed", result.error);
     return;
   }
   const status = $(view + "_status");
@@ -266,7 +293,7 @@ function updateGraph(keepView = false) {
     connectgaps: false,
     showlegend: false,
     hovertemplate:
-      "Time: %{x:.3f} s<br>" + g.name + ": %{y:.2f} pixels<br>Frame: %{customdata}<extra></extra>",
+      "Time: %{x:.3f} s<br>" + g.name + ": %{y:.4~g} " + g.units + "<br>Frame: %{customdata}<extra></extra>",
   }];
   if (g.removed_x.length) {
     traces.push({
@@ -295,7 +322,7 @@ function updateGraph(keepView = false) {
       font: { size: 12, color: "#555555" },
     }],
     xaxis: { ...axis, title: { text: "Time (s)" }, range: ranges[0] },
-    yaxis: { ...axis, title: { text: `${g.name} (pixels)` }, range: ranges[1] },
+    yaxis: { ...axis, title: { text: `${g.name} (${g.units})` }, range: ranges[1] },
     showlegend: g.removed_x.length > 0,
     legend: { x: 0.01, y: 0.99, bgcolor: "rgba(255,255,255,0.8)", bordercolor: "#cccccc", borderwidth: 1 },
     margin: { l: 70, r: 20, t: 70, b: 55 },
@@ -309,7 +336,7 @@ function updateGraph(keepView = false) {
   programmatic++;
   Plotly.react(gd, traces, layout, {
     scrollZoom: true, displayModeBar: false, doubleClick: false, responsive: true,
-  }).finally(() => { programmatic--; });
+  }).then(attachPlotEvents).finally(() => { programmatic--; });
   updateViewButtons();
 }
 
@@ -354,7 +381,10 @@ document.querySelectorAll("[data-tool]").forEach((button) => {
 });
 
 // Remove bad points and view history (Plotly adds gd.on after the first plot)
+let eventsAttached = false;
 function attachPlotEvents() {
+  if (eventsAttached) return;
+  eventsAttached = true;
   // Plotly sends no clicks while dragging is off, so remember the
   // hovered point (within 20 px in Remove mode) and handle the click here
   gd.on("plotly_hover", (event) => {
@@ -650,15 +680,39 @@ function setParameterStatus(registered) {
   refreshUI();
 }
 
+function parameterProblem(field) {
+  const value = Number(field.value);
+  const { min, max, step } = field;
+  const aboveZero = step !== "1";      // calibrations and diameter
+  if (field.value === "" || !Number.isFinite(value)) return "must be a number";
+  if (value > Number(max) || value < Number(min) || (aboveZero && value === 0)) {
+    return aboveZero ? `must be above ${min} and at most ${max}` : `must be between ${min} and ${max}`;
+  }
+  return aboveZero || Number.isInteger(value) ? null : "must be a whole number";
+}
+
+const parameterValues = () => Object.fromEntries(
+  paramInputs.map((field) => [field.id.replace("_input", ""), Number(field.value)]));
+
 $("parameter_button").onclick = () => {
-  const names = ["FPS", "Latcal", "Dorscal", "Poly 1", "Poly 2", "Poly 3", "Tail Diameter (m)"];
-  console.log("Parameters registered:");
-  paramInputs.forEach((field, i) => console.log(`${names[i]}: ${field.value}`));
+  const problems = paramInputs
+    .map((field) => [field.labels[0].textContent.replace(":", ""), parameterProblem(field)])
+    .filter(([, problem]) => problem)
+    .map(([label, problem]) => `${label} ${problem}.`);
+  if (problems.length) {
+    dialog("warning", "Invalid Parameters", problems.join("\n"));
+    return;
+  }
   setParameterStatus(true);
 };
 
-paramInputs.forEach((field) => field.addEventListener("input", () => setParameterStatus(false)));
-$("fps_input").addEventListener("input", () => { refreshPreset(); if (graphData) updateGraph(); });
+paramInputs.forEach((field) => field.addEventListener("input", () => {
+  // frame rate and calibrations affect every prepared trace and result
+  py("clear_analysis");
+  setParameterStatus(false);
+  refreshPreset();
+  if (graphData) updateGraph();
+}));
 
 // ============================================
 // Collapsible panels (one open at a time)
@@ -676,9 +730,70 @@ document.querySelectorAll(".panel-toggle").forEach((opened) => {
   };
 });
 
+// ============================================
+// Preparation
+// ============================================
+
+function runPreparation(step) {
+  const order = Number($($("poly_selector").value).value);
+  const result = py("prepare", step, datasetIndex(), currentVariable(), parameterValues(), order);
+  if (result.dialog) {
+    dialog(...result.dialog);
+    return;
+  }
+  updateGraph();
+  showMessage(result.status);
+}
+
+$("fill_gap_button").onclick = () => runPreparation(1);
+$("convert_button").onclick = () => runPreparation(2);
+$("smooth_button").onclick = () => runPreparation(3);
+
+// ============================================
+// Kinematics and CSV export
+// ============================================
+
+function clearResults() {
+  $("results_table").replaceChildren();
+  $("results_label").hidden = false;
+}
+
 $("calculate_button").onclick = () => {
-  $("results_label").textContent = py("kinematics_test").text;
+  const { results } = py("calculate", parameterValues());
+  refreshUI();
+  clearResults();
+  if (!results.length) {
+    dialog("warning", "No results", "There are not enough valid tracking points to calculate kinematics.");
+    return;
+  }
+  let dataset = null;
+  for (const row of results) {
+    if (row.dataset !== dataset) {
+      dataset = row.dataset;
+      const header = document.createElement("th");
+      header.colSpan = 2;
+      header.textContent = dataset;
+      $("results_table").insertRow().append(header);
+    }
+    const line = $("results_table").insertRow();
+    line.insertCell().textContent = row.measurement;
+    line.insertCell().textContent = `${Number(row.value.toPrecision(5))} ${row.unit}`;
+  }
+  $("results_label").hidden = true;
+  showMessage("Kinematic results ready for export.");
 };
+
+function downloadCsv({ filename, csv }) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showMessage(`Downloaded ${filename}.`);
+}
+
+$("export_data_button").onclick = () => downloadCsv(py("processed_csv", datasetIndex(), fps()));
+$("export_results_button").onclick = () => downloadCsv(py("results_csv"));
 
 // ============================================
 // Keyboard shortcuts
@@ -730,15 +845,5 @@ $("splitter").addEventListener("mousedown", (event) => {
 new ResizeObserver(() => {
   if (graphData) Plotly.Plots.resize(gd);
 }).observe($("graph_wrap"));
-
-// Plotly adds .on() to the div when it first draws, so wait for that
-const originalReact = Plotly.react;
-let eventsAttached = false;
-Plotly.react = function (...args) {
-  return originalReact.apply(this, args).then((result) => {
-    if (!eventsAttached && gd.on) { attachPlotEvents(); eventsAttached = true; }
-    return result;
-  });
-};
 
 boot();

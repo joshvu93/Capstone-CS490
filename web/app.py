@@ -2,15 +2,17 @@
 #
 # Mirrors the MainWindow logic in gui.py, but without Qt: the page
 # (web/app.js) calls these functions through Pyodide and draws the
-# results. All data handling still goes through data.py,
-# processing.py and kinematics.py, unchanged.
+# results. All data handling goes through data.py, processing.py
+# and kinematics.py, which the desktop version also uses.
 
 import copy
 import json
 import os
+import shutil
 from collections import deque
 
 import numpy as np
+import pandas as pd
 
 import kinematics
 import processing
@@ -19,6 +21,9 @@ from data import extract_variables, load_csv_files
 
 HISTORY_LIMIT = 30
 UPLOAD_DIR = "/uploads"
+
+# column ending in the processed CSV, by preparation stage
+STAGE_SUFFIXES = ("_px", "_px_gaps_filled", "_m_detrended", "_m_smoothed")
 
 
 def readable_name(variable):
@@ -59,15 +64,35 @@ def read_limit(text, label):
         return None, f"{label} must be a number"
 
 
+def check_tracking(variables):
+    """Raise ValueError if a file holds no usable tracking data."""
+    if len(variables["frame"]) == 0:
+        raise ValueError("The file has no frames.")
+    if not np.isfinite(variables["frame"]).all():
+        raise ValueError("The first column must hold a frame number in every row.")
+    if not any(np.isfinite(values).any()
+               for name, values in variables.items() if name != "frame"):
+        raise ValueError(
+            "No tracking coordinates were found. The file needs three header "
+            "rows (scorer, bodyparts, coords) and at least one of: TailTip, "
+            "TailBase, SnoutTip, MTP, Ankle.")
+
+
 class App:
 
     def __init__(self):
         self.view_files = {}
         self.file_paths = []
         self.file_names = []
-        self.data = []
         self.standardized_data = []
         self.original_data = []
+
+        # Preparation never changes the cleaned data, which stays in pixels.
+        # Each coordinate moves through the three stages on its own.
+        self.prepared_data = []
+        self.preparation_steps = []
+        self.kinematics_results = []
+
         self.undo_history = deque(maxlen=HISTORY_LIMIT)
         self.redo_history = deque(maxlen=HISTORY_LIMIT)
         self.previous_settings = None
@@ -77,35 +102,45 @@ class App:
     # ============================================
 
     def load(self, view, filename, text):
-        folder = os.path.join(UPLOAD_DIR, view)
-        os.makedirs(folder, exist_ok=True)
-        for old in os.listdir(folder):
-            os.remove(os.path.join(folder, old))
-        path = os.path.join(folder, os.path.basename(filename) or f"{view}.csv")
-        with open(path, "w") as file:
+        name = os.path.basename(filename) or f"{view}.csv"
+        # read the new file from its own folder, so a bad one replaces nothing
+        new_folder = os.path.join(UPLOAD_DIR, "new")
+        os.makedirs(new_folder, exist_ok=True)
+        new_path = os.path.join(new_folder, name)
+        with open(new_path, "w", encoding="utf-8") as file:
             file.write(text)
 
-        previous = dict(self.view_files)
-        self.view_files[view] = path
-        paths = [self.view_files[k] for k in ("dorsal", "lateral") if k in self.view_files]
-
+        files = {**self.view_files, view: new_path}
+        views = [key for key in ("dorsal", "lateral") if key in files]
         try:
-            data = load_csv_files(paths)
+            data = load_csv_files([files[key] for key in views])
             standardized = [extract_variables(dataset) for dataset in data]
+            check_tracking(standardized[views.index(view)])
+        except pd.errors.EmptyDataError:
+            return self._load_error(new_path, "The file is empty.")
+        except (pd.errors.ParserError, UnicodeError, IndexError):
+            return self._load_error(new_path, "The file is not a readable tracking CSV.")
         except Exception as error:
-            self.view_files = previous
-            return {"error": f"Could not read {os.path.basename(path)}: "
-                             f"{type(error).__name__}: {error}"}
+            return self._load_error(new_path, str(error))
 
-        self.file_paths = paths
-        self.file_names = [os.path.basename(p) for p in paths]
-        self.data = data
+        folder = os.path.join(UPLOAD_DIR, view)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        self.view_files[view] = shutil.move(new_path, os.path.join(folder, name))
+
+        self.file_paths = [self.view_files[key] for key in views]
+        self.file_names = [os.path.basename(path) for path in self.file_paths]
         self.standardized_data = standardized
         self.original_data = copy.deepcopy(standardized)
         self.undo_history.clear()
         self.redo_history.clear()
-        print(f"Loaded {len(self.data)} CSV file(s).")
+        self.clear_analysis()
         return {"datasets": self.file_names}
+
+    def _load_error(self, path, reason):
+        os.remove(path)
+        return {"error": f"{os.path.basename(path)} was not loaded.\n\n{reason}"
+                         "\n\nYour current data has not changed."}
 
     def variables(self, index):
         if not (0 <= index < len(self.standardized_data)):
@@ -120,8 +155,8 @@ class App:
     # Status
     # ============================================
 
-    def status(self):
-        processed = any(
+    def status(self, index, variable):
+        processed = any(self.prepared_data) or any(
             not np.array_equal(original[name], values, equal_nan=True)
             for original, current in zip(self.original_data, self.standardized_data)
             for name, values in current.items()
@@ -137,6 +172,9 @@ class App:
             "state": state,
             "undo": bool(self.undo_history),
             "redo": bool(self.redo_history),
+            "step": (self.preparation_steps[index].get(variable, 0)
+                     if 0 <= index < len(self.preparation_steps) else 0),
+            "results": bool(self.kinematics_results),
         }
 
     # ============================================
@@ -155,7 +193,8 @@ class App:
             return {"message": "Select a tracking coordinate"}
 
         frames = variables.get("frame")
-        values = variables.get(variable)
+        step = 0 if show_raw else self.preparation_steps[index].get(variable, 0)
+        values = self.prepared_data[index][variable] if step else variables.get(variable)
         if frames is None or values is None:
             return {"message": "This variable is unavailable"}
 
@@ -167,7 +206,7 @@ class App:
             return {"message": "No valid numeric data available"}
 
         removed_x = removed_y = []
-        if not show_raw:
+        if not show_raw and not step:
             original = self.original_data[index]
             if original.get(variable) is not None:
                 keep = np.isin(np.asarray(original["frame"]), np.asarray(frames))
@@ -179,13 +218,13 @@ class App:
 
         if show_raw:
             state = "Raw data, as imported"
+        elif step:
+            state = f"Prepared data (stage {step}/3)"
         elif np.array_equal(self.original_data[index][variable], values, equal_nan=True):
             state = "Raw data, no changes yet"
         else:
             state = "Processed data"
 
-        path = self.file_paths[index]
-        view = "Dorsal" if path == self.view_files.get("dorsal") else "Lateral"
         name = readable_name(variable)
 
         return {
@@ -197,7 +236,8 @@ class App:
             "removed_y": to_list(removed_y),
             "name": name,
             "title": name,
-            "subtitle": f"{view} view  |  {state}",
+            "subtitle": f"{self.view_name(index).title()} view  |  {state}",
+            "units": "meters" if step >= 2 else "pixels",
         }
 
     # ============================================
@@ -261,7 +301,6 @@ class App:
             after = int(np.isfinite(variables[variable]).sum())
             message = (f"Filter applied to {readable_name(variable)}: "
                        f"{before - after} point(s) removed.")
-            print(message)
             return {"status": message}
 
         before = int(np.isfinite(np.asarray(variables[variable], dtype=float)).sum())
@@ -277,7 +316,6 @@ class App:
         message = (f"Filter applied to {readable_name(variable)}: "
                    f"{before - kept} point(s) removed "
                    f"({before - in_window} by time, {in_window - kept} by value).")
-        print(message)
         return {"status": message}
 
     # ============================================
@@ -306,7 +344,6 @@ class App:
         self.standardized_data[index] = cropped
         self._record_edit(before, index, variable)
         message = f"Cropped: {total - kept} frame(s) removed."
-        print(message)
         return {"status": message}
 
     def remove_point(self, index, variable, point):
@@ -314,7 +351,6 @@ class App:
         variables = self.standardized_data[index]
         variables[variable] = processing.remove_bad_point(
             np.asarray(variables[variable], dtype=float), int(point))
-        print(f"Removed {variable} point at index {point}.")
         self._record_edit(before, index, variable)
         return {}
 
@@ -324,7 +360,6 @@ class App:
         before = self.standardized_data
         self.standardized_data = copy.deepcopy(self.original_data)
         self._record_edit(before, index, variable)
-        print("Data Reset to original import")
         return {"status": "Data reset to original import."}
 
     # ============================================
@@ -336,6 +371,7 @@ class App:
             return
         self.undo_history.append((before, index, variable))
         self.redo_history.clear()
+        self.clear_analysis()
 
     def undo(self, index, variable, show_raw):
         return self._restore(self.undo_history, self.redo_history, "Undo",
@@ -355,6 +391,7 @@ class App:
         keep_view = same_graph and np.array_equal(
             data[index]["frame"], self.standardized_data[index]["frame"])
         self.standardized_data = data
+        self.clear_analysis()
         return {
             "done": True,
             "index": index,
@@ -365,19 +402,94 @@ class App:
         }
 
     # ============================================
-    # Kinematics test
+    # Preparation: fill gaps, convert and detrend, smooth
     # ============================================
 
-    def kinematics_test(self):
-        print("\nKINEMATIC RESULTS")
-        print("------------------")
-        test_time = kinematics.calculate_time(250, 250)
-        print(f"Time test: {test_time}")
-        test_mass = kinematics.calculate_virtual_mass(0.00225)
-        print(f"Virtual mass test: {test_mass}")
-        return {"text": "Kinematic functions connected.\n"
-                        f"Time test: {test_time:.2f} s\n"
-                        f"Virtual mass test: {test_mass:.4g}"}
+    def clear_analysis(self):
+        # any change to the data or the parameters makes derived values stale
+        self.prepared_data = [{} for _ in self.standardized_data]
+        self.preparation_steps = [{} for _ in self.standardized_data]
+        self.kinematics_results = []
+
+    def view_name(self, index):
+        is_dorsal = self.file_paths[index] == self.view_files.get("dorsal")
+        return "dorsal" if is_dorsal else "lateral"
+
+    def calibration(self, index, parameters):
+        key = "dorscal" if self.view_name(index) == "dorsal" else "latcal"
+        return parameters[key]
+
+    def prepare(self, step, index, variable, parameters, order):
+        """Run one stage (1 to 3) on a coordinate; stages must run in order."""
+        done = self.preparation_steps[index].get(variable, 0)
+        if done != step - 1:
+            return {"dialog": ["warning", "Preparation order",
+                               "Run Fill Gaps, Convert and Detrend, then "
+                               "Standardize and Smooth in order."]}
+
+        dataset = self.standardized_data[index]
+        time = np.asarray(dataset["frame"], dtype=float) / parameters["fps"]
+        name = readable_name(variable)
+
+        if step == 1:
+            values = processing.fill_gaps(dataset[variable], time)
+            if np.isfinite(values).sum() < 2:
+                return {"dialog": ["warning", "Insufficient data",
+                                   "Need at least two valid points to fill gaps."]}
+            message = f"Filled interior gaps in {name}."
+        elif step == 2:
+            values = processing.convert_units(
+                self.prepared_data[index][variable],
+                self.calibration(index, parameters))
+            if variable.endswith("_y"):
+                # image y increases downward, physical y upward
+                values = -values
+            values = processing.detrend_signal(time, values, order)
+            message = f"Converted to meters and detrended (order {order})."
+        else:
+            values = processing.smooth_signal(
+                time, processing.mean_center(self.prepared_data[index][variable]))
+            message = f"Mean-centered and smoothed {name}."
+
+        self.prepared_data[index][variable] = values
+        self.preparation_steps[index][variable] = step
+        return {"status": message}
+
+    # ============================================
+    # Kinematics and CSV export
+    # ============================================
+
+    def calculate(self, parameters):
+        results = []
+        for index, dataset in enumerate(self.standardized_data):
+            # uses the cleaned positions: detrending would erase forward motion
+            measurements = kinematics.analyze_tracking(
+                dataset, parameters["fps"],
+                self.calibration(index, parameters), self.view_name(index))
+            results += [
+                {"dataset": self.file_names[index], "measurement": name,
+                 "value": value, "unit": unit}
+                for name, (value, unit) in measurements.items()
+            ]
+        self.kinematics_results = results
+        return {"results": results}
+
+    def results_csv(self):
+        return {"filename": "micelab_kinematics.csv",
+                "csv": pd.DataFrame(self.kinematics_results).to_csv(index=False)}
+
+    def processed_csv(self, index, fps):
+        dataset = self.standardized_data[index]
+        output = {"frame": dataset["frame"],
+                  "time_s": np.asarray(dataset["frame"], dtype=float) / fps}
+        for name, values in dataset.items():
+            if name == "frame" or values is None:
+                continue
+            stage = self.preparation_steps[index].get(name, 0)
+            output[name + STAGE_SUFFIXES[stage]] = self.prepared_data[index].get(name, values)
+        stem = os.path.splitext(self.file_names[index])[0]
+        return {"filename": f"{stem}_processed.csv",
+                "csv": pd.DataFrame(output).to_csv(index=False)}
 
 
 app = App()

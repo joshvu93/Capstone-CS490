@@ -3,10 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Clean and analyze mouse swimming tracking data in the browser. Files never leave your computer.">
 <title>MiceLab</title>
-<link rel="stylesheet" href="web/style.css">
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
-<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23376A92'/><path d='M2 9q2-6 4 0t4 0 4 0' fill='none' stroke='white' stroke-width='1.6'/></svg>">
+<link rel="stylesheet" href="web/style.css?v=3">
+<script defer src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+<script defer src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+<script defer src="web/app.js?v=3"></script>
 </head>
 <body>
 
@@ -14,7 +17,8 @@
   <div class="loading-box">
     <div class="spinner"></div>
     <div id="loading-text">Loading Python runtime…</div>
-    <div class="loading-sub">First visit downloads numpy and pandas (about 20&nbsp;MB). Later visits are faster.</div>
+    <div class="loading-sub">The first visit downloads about 26&nbsp;MB. Later visits are faster.</div>
+    <button id="retry_button" class="primary">Try Again</button>
   </div>
 </div>
 
@@ -49,12 +53,12 @@
           <input id="latcal_input" type="number" min="0" max="1" step="0.00000001" value="0.00026895" title="Lateral (side view) calibration, meters per pixel">
           <label for="dorscal_input" title="Dorsal (top view) calibration, meters per pixel">Dorscal (m/pix):</label>
           <input id="dorscal_input" type="number" min="0" max="1" step="0.00000001" value="0.00027257" title="Dorsal (top view) calibration, meters per pixel">
-          <label for="poly1_input" title="Polynomial order 1, for detrending (not yet available)">Poly 1:</label>
-          <input id="poly1_input" type="number" min="0" max="20" step="1" value="4" title="Polynomial order 1, for detrending (not yet available)">
-          <label for="poly2_input" title="Polynomial order 2, for detrending (not yet available)">Poly 2:</label>
-          <input id="poly2_input" type="number" min="0" max="20" step="1" value="3" title="Polynomial order 2, for detrending (not yet available)">
-          <label for="poly3_input" title="Polynomial order 3, for detrending (not yet available)">Poly 3:</label>
-          <input id="poly3_input" type="number" min="0" max="20" step="1" value="2" title="Polynomial order 3, for detrending (not yet available)">
+          <label for="poly1_input" title="Polynomial order 1, for detrending">Poly 1:</label>
+          <input id="poly1_input" type="number" min="0" max="20" step="1" value="4" title="Polynomial order 1, for detrending">
+          <label for="poly2_input" title="Polynomial order 2, for detrending">Poly 2:</label>
+          <input id="poly2_input" type="number" min="0" max="20" step="1" value="3" title="Polynomial order 2, for detrending">
+          <label for="poly3_input" title="Polynomial order 3, for detrending">Poly 3:</label>
+          <input id="poly3_input" type="number" min="0" max="20" step="1" value="2" title="Polynomial order 3, for detrending">
           <label for="td_input" title="Mouse tail diameter in meters">Tail Diameter (m):</label>
           <input id="td_input" type="number" min="0" max="1" step="0.00001" value="0.00225" title="Mouse tail diameter in meters">
         </div>
@@ -129,24 +133,30 @@
       </fieldset>
 
       <div id="toggles" class="row">
-        <button class="panel-toggle" data-panel="preparation_panel">▸ 4. Preparation (not ready)</button>
-        <button class="panel-toggle" data-panel="kinematics_panel">▸ 5. Kinematics (test only)</button>
+        <button class="panel-toggle" data-panel="preparation_panel">▸ 4. Preparation</button>
+        <button class="panel-toggle" data-panel="kinematics_panel">▸ 5. Kinematics</button>
         <button class="panel-toggle" data-panel="export_panel">▸ 6. Export</button>
       </div>
 
       <div id="preparation_panel" class="group panel row" hidden>
-        <button disabled title="Not yet available" class="grow">Fill Gaps</button>
-        <button disabled title="Not yet available" class="grow">Convert and Detrend</button>
-        <button disabled title="Not yet available" class="grow">Standardize and Smooth</button>
+        <select id="poly_selector" title="Which registered polynomial order Convert and Detrend uses" disabled>
+          <option value="poly1_input">Poly 1</option>
+          <option value="poly2_input">Poly 2</option>
+          <option value="poly3_input">Poly 3</option>
+        </select>
+        <button id="fill_gap_button" class="grow" title="Step 1: fill gaps between valid points" disabled>1. Fill Gaps</button>
+        <button id="convert_button" class="grow" title="Step 2: convert to meters and remove the trend (register parameters first)" disabled>2. Convert and Detrend</button>
+        <button id="smooth_button" class="grow" title="Step 3: center on the mean and smooth" disabled>3. Standardize and Smooth</button>
       </div>
       <div id="kinematics_panel" class="group panel row" hidden>
-        <button id="calculate_button">Run Kinematics Test</button>
-        <div id="results_label" class="grow">Uses fixed test values, not your data.</div>
+        <button id="calculate_button" title="Register parameters first" disabled>Calculate Kinematics</button>
+        <div id="results_label" class="grow">Register parameters and crop to the steady swimming, then calculate.</div>
+        <table id="results_table" class="grow"></table>
       </div>
       <div id="export_panel" class="group panel row" hidden>
-        <button id="export_graph_button" type="button" class="grow">Export Graph</button>
-        <button disabled title="Not yet available" class="grow">Export Processed CSV</button>
-        <button disabled title="Not yet available" class="grow">Export Kinematic Results</button>
+        <button id="export_graph_button" class="grow" disabled>Export Graph</button>
+        <button id="export_data_button" class="grow" title="Save the selected dataset" disabled>Export Processed CSV</button>
+        <button id="export_results_button" class="grow" title="Calculate kinematics first" disabled>Export Kinematic Results</button>
       </div>
 
     </section>
@@ -168,8 +178,6 @@
     </div>
   </div>
 </div>
-
-<script src="web/app.js?v=2"></script>
 
 </body>
 </html>
